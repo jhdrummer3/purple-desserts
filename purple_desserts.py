@@ -1,20 +1,34 @@
 #!/usr/bin/env python3
-"""Purple Desserts - three accessible games in one hub: Purple Desserts Pairs, Purple Desserts Shop, Comfy Cakes.
+"""Purple Desserts - eight accessible games in one hub: Purple Desserts Pairs, Purple Decoration, Comfy Cakes,
+Purple Dress Up Boutique, Purple Trivia Party, Purple Word Scramble, Purple Hangman and Purple Anagrams.
 GTK3, fully keyboard playable, labelled for Orca, with realistic sound effects.
-Each game has 5 levels and Easy, Medium and Hard. Players sign in, their progress is saved,
+Each game has 40 levels and Easy, Medium and Hard. Players sign in, their progress is saved,
 and a scoreboard keeps the best scores.
-Copyright (C) 2026 carol. GNU AGPL v3 or later."""
+Copyright (C) 2026 Carol and Josh (jhdrummer3). GNU AGPL v3 or later."""
 import os, sys, json, math, random, shutil, subprocess, hashlib, secrets, time, tempfile
-from collections import Counter
 import gi
 gi.require_version("Gtk", "3.0")
 gi.require_version("Gdk", "3.0")
 from gi.repository import Gtk, Gdk, GLib
 
-VERSION = "2.0"
+VERSION = "2.3.0"
 DIFFICULTIES = ("Easy", "Medium", "Hard")
 MULTIPLIER = {"Easy": 1, "Medium": 2, "Hard": 3}
-MAX_LEVEL = 5
+MAX_LEVEL = 40
+
+
+# ---------- levels, questions and words (data/content.json) ----------
+def load_content():
+    here = os.path.dirname(os.path.realpath(__file__))
+    for d in (os.path.join(here, "data"), os.path.join(here, "..", "share", "purple-desserts", "data")):
+        path = os.path.join(d, "content.json")
+        if os.path.exists(path):
+            with open(path, encoding="utf-8") as f:
+                return json.load(f)
+    raise SystemExit("Purple Desserts: data/content.json is missing.")
+
+
+CONTENT = load_content()
 
 
 # ---------- sound (recorded-style effects made by tools/make_sounds.py) ----------
@@ -206,9 +220,17 @@ def nice_date(iso):
 
 
 class Game(Gtk.Box):
-    """Shared parts of the three games: messages, timers and the end of a game."""
+    """Shared parts of the games: messages, timers and the end of a game."""
     key = title = ""
-    LEVELS = []
+    LEVELS = []  # 40 levels from data/content.json, made by tools/make_levels.py
+
+    @classmethod
+    def level_name(cls, n):
+        return f"Level {n}: {cls.LEVELS[n - 1]['name']}"
+
+    def lv(self):
+        """The settings of the level being played."""
+        return self.LEVELS[self.level - 1]
 
     def __init__(self, say, finish):
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=6)
@@ -246,13 +268,10 @@ class Game(Gtk.Box):
 class Pairs(Game):
     key, title = "pairs", "Purple Desserts Pairs"
     NAMES = ["Cupcake", "Cookie", "Donut", "Brownie", "Muffin", "Pie",
-             "Lollipop", "Ice cream", "Pudding", "Waffle", "Macaron", "Cherry tart"]
-    LEVELS = [8, 12, 16, 20, 24]  # cards
+             "Lollipop", "Ice cream", "Pudding", "Waffle", "Macaron", "Cherry tart",
+             "Cheesecake", "Eclair", "Fudge", "Jelly roll", "Pancake", "Sundae", "Strudel", "Toffee", "Truffle"]
+    LEVELS = CONTENT["levels"]["pairs"]
     DIFF = {"Easy": (2500, None), "Medium": (1500, 3), "Hard": (800, 2)}  # peek ms, moves per pair
-
-    @classmethod
-    def level_name(cls, n):
-        return f"Level {n}: {cls.LEVELS[n - 1]} cards"
 
     @classmethod
     def describe(cls, diff):
@@ -261,9 +280,12 @@ class Pairs(Game):
         return f"{diff}: {limit}. Cards that do not match stay up for {peek / 1000:g} seconds."
 
     def intro(self):
-        n = self.LEVELS[self.level - 1]
+        n = self.lv()["cards"]
+        rows, last = divmod(n, 4)
+        layout = f"{rows} rows of 4" + (f" and a last row of {last}" if last else "") if rows else f"one row of {n}"
         lim = f" You have {self.limit} moves." if self.limit else ""
-        return (f"Find the matching pairs. There are {n} cards in {n // 4} rows of 4.{lim} "
+        quick = " On this level the cards turn back faster." if self.lv()["quick"] else ""
+        return (f"Find the matching pairs. There are {n} cards in {layout}.{lim}{quick} "
                 "Press Enter on a card to flip it. Tab or arrow keys move between cards.")
 
     def __init__(self, say, finish):
@@ -273,9 +295,11 @@ class Pairs(Game):
         self.buttons = []
 
     def new_game(self):
-        n = self.LEVELS[self.level - 1]
+        n = self.lv()["cards"]
         self.pairs = n // 2
         self.peek, per = self.DIFF[self.diff]
+        if self.lv()["quick"]:
+            self.peek = int(self.peek * 0.6)
         self.limit = self.pairs * per if per else 0
         self.cards = random.sample(self.NAMES, self.pairs) * 2
         random.shuffle(self.cards)
@@ -353,84 +377,6 @@ class Pairs(Game):
         self.shown -= {i, j}; self.lock = False; self.refresh()
 
 
-# ---------- Purple Desserts Shop ----------
-class Shop(Game):
-    key, title = "shop", "Purple Desserts Shop"
-    COLORS = ["Red", "Blue", "Green", "Yellow", "Purple", "Orange", "Pink", "White"]
-    LEVELS = [(3, 4), (3, 5), (4, 6), (4, 7), (5, 8)]  # slots, colors
-    DIFF = {"Easy": (12, False), "Medium": (10, False), "Hard": (8, True)}  # guesses, colors may repeat
-
-    @classmethod
-    def level_name(cls, n):
-        s, c = cls.LEVELS[n - 1]
-        return f"Level {n}: {s} slots, {c} colors"
-
-    @classmethod
-    def describe(cls, diff):
-        g, rep = cls.DIFF[diff]
-        return f"{diff}: {g} guesses. " + ("Colors can repeat." if rep else "Colors never repeat.")
-
-    def intro(self):
-        rep = "Colors can repeat." if self.repeats else "Colors never repeat."
-        return (f"Crack the secret pattern of {self.size} colors, from {len(self.colors)} colors. {rep} "
-                f"Choose a color for each slot, then press Check. You get {self.max_guesses} guesses. "
-                "You are told how many are in the right place and how many are the right color in the wrong place.")
-
-    def __init__(self, say, finish):
-        super().__init__(say, finish)
-        self.slot_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
-        self.pack_start(self.slot_box, False, False, 0)
-        self.check = Gtk.Button(label="_Check my guess", use_underline=True)
-        self.check.connect("clicked", self.on_check)
-        self.pack_start(self.check, False, False, 0)
-        self.log = Gtk.TextView(editable=False, wrap_mode=Gtk.WrapMode.WORD)
-        self.log.get_accessible().set_name("Guess history")
-        sc = Gtk.ScrolledWindow(); sc.add(self.log)
-        self.pack_start(sc, True, True, 0)
-        self.slots = []
-
-    def first_widget(self):
-        return self.slots[0]
-
-    def new_game(self):
-        self.size, ncolors = self.LEVELS[self.level - 1]
-        self.max_guesses, self.repeats = self.DIFF[self.diff]
-        self.colors = self.COLORS[:ncolors]
-        if self.repeats:
-            self.secret = [random.choice(self.colors) for _ in range(self.size)]
-        else:
-            self.secret = random.sample(self.colors, self.size)
-        self.guesses = []
-        self.log.get_buffer().set_text("")
-        clear(self.slot_box)
-        self.slots = [combo(self.colors, f"Slot {i + 1} color") for i in range(self.size)]
-        for i, c in enumerate(self.slots):
-            self.slot_box.pack_start(labelled(f"Slot _{i + 1}", c), False, False, 0)
-        self.slot_box.show_all()
-
-    def on_check(self, _b):
-        if self.over:
-            self.say("This game is over. Press Alt+N for a new game."); return
-        guess = [c.get_active_text() for c in self.slots]
-        exact = sum(a == b for a, b in zip(guess, self.secret))
-        color = sum((Counter(guess) & Counter(self.secret)).values()) - exact
-        self.guesses.append(f"Guess {len(self.guesses) + 1}: {', '.join(guess)}. "
-                            f"{exact} in the right place, {color} right color in the wrong place.")
-        self.log.get_buffer().set_text("\n".join(self.guesses))
-        left = self.max_guesses - len(self.guesses)
-        if exact == self.size:
-            play("register")
-            self.later(1300, play, "win")
-            score = ((left + 1) * 40 + self.level * 100) * MULTIPLIER[self.diff]
-            self.finish(True, score, f"You cracked it in {len(self.guesses)} guesses!")
-        elif left <= 0:
-            play("lose")
-            self.finish(False, 0, "Out of guesses. The pattern was " + ", ".join(self.secret) + ".")
-        else:
-            play("coin")
-            self.say(self.guesses[-1] + f" {left} guesses left.")
-
-
 # ---------- Comfy Cakes ----------
 class Cakes(Game):
     key, title = "cakes", "Comfy Cakes"
@@ -440,13 +386,8 @@ class Cakes(Game):
             "topping": ["Cherry", "Sprinkles", "Candle", "Nuts", "Strawberries"],
             "layers": ["One layer", "Two layers", "Three layers"]}
     LABELS = {"flavor": "_Flavor", "shape": "_Shape", "icing": "_Icing", "topping": "_Topping", "layers": "La_yers"}
-    LEVELS = [(3, 2), (4, 3), (5, 4), (5, 5), (6, 5)]  # orders, parts of the cake to choose
+    LEVELS = CONTENT["levels"]["cakes"]
     DIFF = {"Easy": (0, 0.6, True), "Medium": (90, 0.7, True), "Hard": (45, 0.8, False)}  # seconds, to pass, hints
-
-    @classmethod
-    def level_name(cls, n):
-        o, p = cls.LEVELS[n - 1]
-        return f"Level {n}: {o} orders, {p} choices each"
 
     @classmethod
     def describe(cls, diff):
@@ -489,11 +430,11 @@ class Cakes(Game):
             self.tick_id = 0
 
     def new_game(self):
-        self.orders, parts = self.LEVELS[self.level - 1]
+        self.orders, parts = self.lv()["orders"], self.lv()["parts"]
         self.seconds, need, self.hints = self.DIFF[self.diff]
         self.need = math.ceil(self.orders * need - 1e-9)
         self.parts = list(self.OPTS)[:parts]
-        small = self.level <= 2  # fewer choices on the first levels
+        small = self.lv()["small"]  # fewer choices on the easier levels
         self.opts = {k: (v[:4] if small else v) for k, v in self.OPTS.items() if k in self.parts}
         clear(self.field_box)
         self.combos = {}
@@ -581,13 +522,1153 @@ class Cakes(Game):
             self.next_order(prefix=msg)
 
 
-GAMES = (Pairs, Shop, Cakes)
+# every word the games know, so Word Scramble also accepts another real word made from the same letters
+ALL_WORDS = {w for ws in CONTENT["words"].values() for w, _clue in ws} | \
+    {w for level in CONTENT["anagrams"] for given, _clue, answers in level for w in [given] + answers}
+
+
+def spell(word):
+    """Letters said one by one, so a screen reader reads them clearly: C, A, T."""
+    return ", ".join(word)
+
+
+class RoundGame(Game):
+    """A game played as a set of rounds (questions, words or customers). Get enough right to pass."""
+    PASS = {"Easy": 0.6, "Medium": 0.65, "Hard": 0.8}
+    SECONDS = {"Easy": 0, "Medium": 0, "Hard": 0}
+    UNIT = "rounds"
+    COUNT = ""  # which level setting says how many rounds
+
+    def __init__(self, say, finish):
+        super().__init__(say, finish)
+        self.prompt_lab = style(Gtk.Label(xalign=0, wrap=True, selectable=True), "info")
+        self.pack_start(self.prompt_lab, False, False, 0)
+        self.time_lab = style(Gtk.Label(xalign=0), "info")
+        self.pack_start(self.time_lab, False, False, 0)
+        self.clock_id = 0
+        self.round_text = ""
+        self.left = 0
+
+    def stop(self):
+        super().stop()
+        self.stop_clock()
+
+    def stop_clock(self):
+        if self.clock_id:
+            GLib.source_remove(self.clock_id)
+            self.clock_id = 0
+
+    def rounds(self):
+        return self.lv()[self.COUNT]
+
+    def pass_text(self, diff):
+        return f"{round(self.PASS[diff] * 100)} percent right to pass."
+
+    def time_rule(self, diff):
+        s = self.SECONDS[diff]
+        return f"{s} seconds for each one." if s else "No time limit."
+
+    def new_game(self):
+        self.total = self.rounds()
+        self.need = math.ceil(self.total * self.PASS[self.diff] - 1e-9)
+        self.seconds = self.SECONDS[self.diff]
+        self.n, self.right, self.bonus = 0, 0, 0
+        self.time_lab.set_visible(bool(self.seconds))
+        self.setup()
+        self.next_round(announce=False)
+
+    def intro(self):
+        t = f" You have {self.seconds} seconds for each one." if self.seconds else ""
+        return f"{self.rules()} Get {self.need} of {self.total} right to pass.{t} {self.round_text}"
+
+    def time_text(self):
+        return f" {self.left} seconds left." if self.seconds and not self.over else ""
+
+    def repeat(self, *_):
+        self.say(self.round_text + self.time_text())
+
+    def next_round(self, announce=True, prefix=""):
+        self.n += 1
+        self.new_round()
+        self.prompt_lab.set_text(self.round_text)
+        if self.seconds:
+            self.left = self.seconds
+            self.time_lab.set_text(f"Time left: {self.left} seconds")
+            self.stop_clock()
+            self.clock_id = GLib.timeout_add_seconds(1, self.on_tick)
+        if announce:
+            self.say(prefix + self.round_text)
+
+    def on_tick(self):
+        if self.over:
+            self.clock_id = 0
+            return False
+        self.left -= 1
+        self.time_lab.set_text(f"Time left: {self.left} seconds")
+        if self.left in (30, 10) and self.seconds > self.left:
+            self.say(f"{self.left} seconds left.")
+        if 0 < self.left <= 5:
+            play("tick")
+        if self.left <= 0:
+            self.clock_id = 0
+            play("buzz")
+            self.round_done(False, "Time is up. " + self.reveal())
+            return False
+        return True
+
+    def round_done(self, correct, msg, points=0):
+        self.stop_clock()
+        if correct:
+            self.right += 1
+            self.bonus += points + (self.left * 2 if self.seconds else 0)
+        if self.n >= self.total:
+            won = self.right >= self.need
+            self.later(1500, play, "win" if won else "lose")
+            score = (self.bonus + self.level * 50) * MULTIPLIER[self.diff] if won else 0
+            self.finish(won, score, msg + f"All done. You got {self.right} of {self.total} {self.UNIT}."
+                        + ("" if won else f" You needed {self.need} to pass."))
+        else:
+            self.next_round(prefix=msg)
+
+    def check_over(self):
+        if self.over:
+            self.say("This game is over. Press Alt+N for a new game.")
+        return self.over
+
+
+# ---------- Purple Trivia Party ----------
+class Trivia(RoundGame):
+    key, title = "trivia", "Purple Trivia Party"
+    LEVELS, COUNT = CONTENT["levels"]["trivia"], "questions"
+    SECONDS = {"Easy": 0, "Medium": 30, "Hard": 15}
+    CHOICES = {"Easy": 3, "Medium": 4, "Hard": 4}
+    UNIT = "questions right"
+
+    @classmethod
+    def describe(cls, diff):
+        return f"{diff}: {cls.CHOICES[diff]} answers to choose from. {cls.time_rule(cls, diff)} {cls.pass_text(cls, diff)}"
+
+    def rules(self):
+        return (f"Answer {self.total} questions. Press Alt and the answer's number, "
+                "or Tab to an answer and press Enter. Alt+R repeats the question.")
+
+    def __init__(self, say, finish):
+        super().__init__(say, finish)
+        self.answer_btns = []
+        for i in range(4):
+            b = Gtk.Button(use_underline=True)
+            b.connect("clicked", self.on_answer, i)
+            self.pack_start(b, False, False, 0)
+            self.answer_btns.append(b)
+        rep = Gtk.Button(label="_Repeat the question", use_underline=True)
+        rep.connect("clicked", self.repeat)
+        self.pack_start(rep, False, False, 0)
+
+    def first_widget(self):
+        return self.answer_btns[0]
+
+    def setup(self):
+        tier = self.lv()["tier"]
+        self.pool = random.sample(CONTENT["trivia"][tier], self.total)
+        k = self.CHOICES[self.diff]
+        for i, b in enumerate(self.answer_btns):
+            b.set_visible(i < k)
+            b.set_no_show_all(i >= k)
+
+    def new_round(self):
+        q, ans, *wrongs = self.pool[self.n - 1]
+        self.answer = ans
+        self.opts = [ans] + random.sample(wrongs, self.CHOICES[self.diff] - 1)
+        random.shuffle(self.opts)
+        for i, o in enumerate(self.opts):
+            self.answer_btns[i].set_label(f"_{i + 1}  {o}")
+        choices = " ".join(f"{i + 1}, {o}." for i, o in enumerate(self.opts))
+        self.round_text = f"Question {self.n} of {self.total}: {q} Answers: {choices}"
+
+    def reveal(self):
+        return f"The answer was {self.answer}. "
+
+    def on_answer(self, _b, i):
+        if self.check_over() or i >= len(self.opts):
+            return
+        if self.opts[i] == self.answer:
+            play("ding")
+            self.round_done(True, f"Right! {self.answer}. ", 100)
+        else:
+            play("buzz")
+            self.round_done(False, f"Not quite. The answer was {self.answer}. ")
+
+
+# ---------- word puzzles: Purple Word Scramble and Purple Anagrams ----------
+class WordPuzzle(RoundGame):
+    SECONDS = {"Easy": 0, "Medium": 90, "Hard": 45}
+    HINTS = {"Easy": 3, "Medium": 2, "Hard": 1}
+    CLUE = {"Easy": True, "Medium": True, "Hard": False}
+    UNIT = "words"
+
+    @classmethod
+    def describe(cls, diff):
+        c = "You get a clue." if cls.CLUE[diff] else "No clue unless you use a hint."
+        return (f"{diff}: {c} {cls.HINTS[diff]} hints for each word. {cls.time_rule(cls, diff)} "
+                f"{cls.pass_text(cls, diff)}")
+
+    def __init__(self, say, finish):
+        super().__init__(say, finish)
+        self.letters_lab = style(Gtk.Label(xalign=0, selectable=True), "heading")
+        self.pack_start(self.letters_lab, False, False, 0)
+        self.entry = Gtk.Entry(max_length=12)
+        self.entry.connect("activate", self.on_check)
+        self.pack_start(labelled("Your _answer", self.entry), False, False, 0)
+        for label, fn in (("_Check my answer", self.on_check), ("_Hint", self.on_hint),
+                          ("Spell the _letters", self.on_spell), ("_Repeat", self.repeat),
+                          ("S_kip this one", self.on_skip)):
+            b = Gtk.Button(label=label, use_underline=True)
+            b.connect("clicked", fn)
+            self.pack_start(b, False, False, 0)
+
+    def first_widget(self):
+        return self.entry
+
+    def round_intro(self):
+        """Subclasses set self.answer (the main answer), self.accept, self.clue, self.shown and self.what."""
+        raise NotImplementedError
+
+    def new_round(self):
+        self.round_intro()
+        self.hints_used = 0
+        self.clue_given = self.CLUE[self.diff]
+        self.entry.set_text("")
+        self.letters_lab.set_text("  ".join(self.shown))
+        self.letters_lab.get_accessible().set_name("Letters: " + spell(self.shown))
+        self.round_text = self.round_words()
+
+    def round_words(self):
+        clue = f" Clue: {self.clue}." if self.clue_given else ""
+        return f"{self.what} {spell(self.shown)}.{clue}"
+
+    def reveal(self):
+        return f"The word was {self.answer}. "
+
+    def on_spell(self, *_):
+        self.say("Letters: " + spell(self.shown) + "." + self.time_text())
+
+    def on_hint(self, *_):
+        if self.check_over():
+            return
+        if self.hints_used >= self.HINTS[self.diff]:
+            play("wrong")
+            self.say("No hints left for this word.")
+            return
+        self.hints_used += 1
+        play("hint")
+        if not self.clue_given:
+            self.clue_given = True
+            self.round_text = self.round_words()
+            self.prompt_lab.set_text(self.round_text)
+            self.say(f"Hint: {self.clue}.")
+            return
+        k = self.hints_used - (0 if self.CLUE[self.diff] else 1)
+        self.say(f"Hint: the word starts with {spell(self.answer[:k])}.")
+
+    def on_skip(self, *_):
+        if self.check_over():
+            return
+        play("wrong")
+        self.round_done(False, "Skipped. " + self.reveal())
+
+    def on_check(self, *_):
+        if self.check_over():
+            return
+        guess = "".join(ch for ch in self.entry.get_text().upper() if ch.isalpha())
+        if not guess:
+            self.say("Type your answer first.")
+            return
+        if guess in self.accept:
+            play("ding")
+            points = max(20, 60 + 10 * len(guess) - 25 * self.hints_used)
+            self.round_done(True, f"Yes! {guess} is right. ", points)
+        else:
+            play("wrong")
+            self.entry.set_text("")
+            why = "" if sorted(guess) == sorted(self.shown) else " Use each letter once."
+            self.say(f"{spell(guess)} is not it.{why} Try again." + self.time_text())
+
+
+class Scramble(WordPuzzle):
+    key, title = "scramble", "Purple Word Scramble"
+    LEVELS, COUNT = CONTENT["levels"]["scramble"], "words"
+
+    def rules(self):
+        return ("Put the mixed-up letters in the right order to make a word. Type it and press Enter. "
+                "Alt+H for a hint, Alt+L to hear the letters, Alt+K to skip.")
+
+    def setup(self):
+        words = [w for n in self.lv()["lengths"] for w in CONTENT["words"][str(n)]]
+        self.pool = random.sample(words, self.total)
+
+    def round_intro(self):
+        self.answer, self.clue = self.pool[self.n - 1]
+        self.accept = {self.answer} | {w for w in ALL_WORDS if sorted(w) == sorted(self.answer)}
+        letters = list(self.answer)
+        while "".join(letters) in self.accept:
+            random.shuffle(letters)
+        self.shown = "".join(letters)
+        self.what = f"Word {self.n} of {self.total}. The letters are"
+        play("tiles")
+
+
+class Anagrams(WordPuzzle):
+    key, title = "anagrams", "Purple Anagrams"
+    LEVELS, COUNT = CONTENT["levels"]["anagrams"], "words"
+
+    def rules(self):
+        return ("Use all the letters of a word to make a different word. Type it and press Enter. "
+                "Alt+H for a hint, Alt+L to hear the letters, Alt+K to skip.")
+
+    def setup(self):
+        words = [w for g in self.lv()["groups"] for w in CONTENT["anagrams"][g]]
+        self.pool = random.sample(words, self.total)
+
+    def round_intro(self):
+        given, self.clue, answers = self.pool[self.n - 1]
+        self.answer, self.accept = answers[0], set(answers)
+        self.shown = given
+        self.what = f"Word {self.n} of {self.total}: make a new word from {given}. The letters are"
+
+
+# ---------- Purple Hangman ----------
+class Hangman(RoundGame):
+    key, title = "hangman", "Purple Hangman"
+    LEVELS, COUNT = CONTENT["levels"]["hangman"], "words"
+    MISSES = {"Easy": 8, "Medium": 6, "Hard": 5}
+    CLUE = {"Easy": True, "Medium": True, "Hard": False}
+    UNIT = "words"
+
+    @classmethod
+    def describe(cls, diff):
+        c = "You get a clue." if cls.CLUE[diff] else "No clue."
+        return f"{diff}: {cls.MISSES[diff]} wrong guesses allowed for each word. {c} {cls.pass_text(cls, diff)}"
+
+    def rules(self):
+        return ("Guess the hidden word one letter at a time. Type a letter and press Enter. "
+                "You can also type the whole word. Alt+R tells you the word so far.")
+
+    def __init__(self, say, finish):
+        super().__init__(say, finish)
+        self.pattern_lab = style(Gtk.Label(xalign=0, selectable=True), "heading")
+        self.pack_start(self.pattern_lab, False, False, 0)
+        self.guessed_lab = Gtk.Label(xalign=0, wrap=True)
+        self.pack_start(self.guessed_lab, False, False, 0)
+        self.entry = Gtk.Entry(max_length=12)
+        self.entry.connect("activate", self.on_guess)
+        self.pack_start(labelled("_Guess a letter or the whole word", self.entry), False, False, 0)
+        for label, fn in (("_Check my guess", self.on_guess), ("_Repeat the word so far", self.repeat),
+                          ("S_kip this word", self.on_skip)):
+            b = Gtk.Button(label=label, use_underline=True)
+            b.connect("clicked", fn)
+            self.pack_start(b, False, False, 0)
+
+    def first_widget(self):
+        return self.entry
+
+    def setup(self):
+        words = [w for n in self.lv()["lengths"] for w in CONTENT["words"][str(n)]]
+        self.pool = random.sample(words, self.total)
+
+    def spoken_pattern(self):
+        return ", ".join(ch if ch in self.found else "blank" for ch in self.word)
+
+    def state_text(self):
+        left = self.MISSES[self.diff] - self.misses
+        tried = ", ".join(sorted(self.tried)) if self.tried else "none yet"
+        return f"The word: {self.spoken_pattern()}. {left} wrong guesses left. Letters tried: {tried}."
+
+    def show_state(self):
+        self.pattern_lab.set_text(" ".join(ch if ch in self.found else "_" for ch in self.word))
+        self.pattern_lab.get_accessible().set_name("Word: " + self.spoken_pattern())
+        self.guessed_lab.set_text(f"Wrong guesses left: {self.MISSES[self.diff] - self.misses}. "
+                                  f"Letters tried: {', '.join(sorted(self.tried)) or 'none yet'}.")
+        clue = f" Clue: {self.clue}." if self.CLUE[self.diff] else ""
+        self.round_text = f"Word {self.n} of {self.total}, {len(self.word)} letters.{clue} {self.state_text()}"
+        self.prompt_lab.set_text(self.round_text)
+
+    def new_round(self):
+        self.word, self.clue = self.pool[self.n - 1]
+        self.found, self.tried, self.misses = set(), set(), 0
+        self.entry.set_text("")
+        self.show_state()
+
+    def reveal(self):
+        return f"The word was {self.word}. "
+
+    def on_skip(self, *_):
+        if self.check_over():
+            return
+        play("wrong")
+        self.round_done(False, "Skipped. " + self.reveal())
+
+    def solved(self):
+        play("ding")
+        left = self.MISSES[self.diff] - self.misses
+        self.round_done(True, f"You solved it! The word is {self.word}. ", 50 + 15 * left + 10 * len(self.word))
+
+    def miss(self, msg):
+        self.misses += 1
+        play("wrong")
+        if self.misses >= self.MISSES[self.diff]:
+            self.later(500, play, "buzz")
+            self.round_done(False, msg + "No wrong guesses left. " + self.reveal())
+        else:
+            self.show_state()
+            self.say(msg + self.state_text())
+
+    def on_guess(self, *_):
+        if self.check_over():
+            return
+        guess = "".join(ch for ch in self.entry.get_text().upper() if ch.isalpha())
+        self.entry.set_text("")
+        if not guess:
+            self.say("Type a letter first. " + self.state_text())
+            return
+        if len(guess) > 1:
+            if guess == self.word:
+                self.found |= set(self.word)
+                return self.solved()
+            return self.miss(f"{guess} is not the word. ")
+        if guess in self.tried:
+            self.say(f"You already tried {guess}. " + self.state_text())
+            return
+        self.tried.add(guess)
+        if guess in self.word:
+            self.found.add(guess)
+            if set(self.word) <= self.found:
+                return self.solved()
+            play("tile")
+            k = self.word.count(guess)
+            self.show_state()
+            self.say(f"Yes, {guess} is in the word" + (f" {k} times. " if k > 1 else ". ") + self.state_text())
+        else:
+            self.miss(f"No {guess}. ")
+
+
+# ---------- Purple Dress Up Boutique ----------
+class DressUp(RoundGame):
+    key, title = "dressup", "Purple Dress Up Boutique"
+    LEVELS, COUNT = CONTENT["levels"]["dressup"], "customers"
+    SECONDS = {"Easy": 0, "Medium": 0, "Hard": 60}
+    UNIT = "happy customers"
+
+    @classmethod
+    def describe(cls, diff):
+        h = {"Easy": "Every piece says where it fits best.",
+             "Medium": "No labels, but you are told which pieces did not fit.",
+             "Hard": "No labels, and you are only told how many pieces fit."}[diff]
+        return f"{diff}: {h} {cls.time_rule(cls, diff)} {cls.pass_text(cls, diff)}"
+
+    def rules(self):
+        return ("Customers come to your boutique. Dress each one for her event: choose each piece, "
+                "then press Alt+W to show the outfit. Alt+L looks in the mirror, Alt+R repeats the customer.")
+
+    def __init__(self, say, finish):
+        super().__init__(say, finish)
+        self.field_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        self.pack_start(self.field_box, False, False, 0)
+        for label, fn in (("Sho_w the outfit", self.on_show), ("_Look in the mirror", self.on_mirror),
+                          ("_Repeat the customer", self.repeat)):
+            b = Gtk.Button(label=label, use_underline=True)
+            b.connect("clicked", fn)
+            self.pack_start(b, False, False, 0)
+        self.combos = {}
+        self.loading = False
+
+    def first_widget(self):
+        return next(iter(self.combos.values()))
+
+    @staticmethod
+    def place(theme):
+        return CONTENT["dressup"]["themes"][theme][2:]  # "a royal ball" -> "royal ball"
+
+    def setup(self):
+        d = CONTENT["dressup"]
+        nparts = self.lv()["parts"]
+        self.parts = d["parts"][:min(nparts, len(d["parts"]))]
+        self.use_color = nparts > len(d["parts"])
+        clear(self.field_box)
+        self.combos = {}
+        for key, label, items in self.parts:
+            names = [n + (f" (good for {' and '.join(self.place(t) for t in th)})" if self.diff == "Easy" else "")
+                     for n, th in items]
+            self.add_combo(key, label, ["No " + key + " chosen yet"] + names)
+        if self.use_color:
+            self.add_combo("color", "_Color", ["No color chosen yet"] + d["colors"])
+        self.field_box.show_all()
+        self.names = random.sample(d["names"], self.total)
+
+    def add_combo(self, key, label, items):
+        c = combo(items, label.replace("_", ""))
+        c.connect("changed", self.on_change)
+        self.combos[key] = c
+        self.field_box.pack_start(labelled(label, c), False, False, 0)
+
+    def on_change(self, _c):
+        if not self.loading:
+            play("rustle")
+
+    def new_round(self):
+        d = CONTENT["dressup"]
+        self.who = self.names[self.n - 1]
+        self.theme = random.choice(list(d["themes"]))
+        self.color = random.choice(d["colors"])
+        self.loading = True
+        for c in self.combos.values():
+            c.set_active(0)
+        self.loading = False
+        fav = f" Her favorite color is {self.color.lower()}." if self.use_color else ""
+        self.round_text = f"Customer {self.n} of {self.total}: {self.who} is going to {d['themes'][self.theme]}.{fav}"
+
+    def reveal(self):
+        return f"{self.who} left the boutique. "
+
+    def chosen(self):
+        out = {}
+        for key, _label, items in self.parts:
+            i = self.combos[key].get_active()
+            out[key] = items[i - 1] if i > 0 else None
+        if self.use_color:
+            i = self.combos["color"].get_active()
+            out["color"] = CONTENT["dressup"]["colors"][i - 1] if i > 0 else None
+        return out
+
+    def on_mirror(self, *_):
+        ch = self.chosen()
+        bits = [(v if k == "color" else v[0]) for k, v in ch.items() if v]
+        missing = [k for k, v in ch.items() if not v]
+        text = ("In the mirror: " + ", ".join(bits) + "." if bits else "Nothing chosen yet.")
+        if missing:
+            text += " Still to choose: " + ", ".join(missing) + "."
+        self.say(text + self.time_text())
+
+    def on_show(self, *_):
+        if self.check_over():
+            return
+        ch = self.chosen()
+        missing = [k for k, v in ch.items() if not v]
+        if missing:
+            play("wrong")
+            self.say("Please choose " + ", ".join(missing) + " first.")
+            return
+        wrong = [k for k, v in ch.items() if (v != self.color if k == "color" else self.theme not in v[1])]
+        play("camera")
+        if not wrong:
+            self.later(500, play, "sparkle")
+            self.round_done(True, f"Gorgeous! {self.who} loves her outfit for {CONTENT['dressup']['themes'][self.theme]}. ",
+                            40 * len(ch))
+            return
+        self.later(600, play, "wrong")
+        if self.diff == "Hard":
+            msg = f"{self.who} says {len(ch) - len(wrong)} of {len(ch)} pieces fit. "
+        else:
+            msg = f"{self.who} says these do not fit {CONTENT['dressup']['themes'][self.theme]}: {', '.join(wrong)}. "
+            if self.use_color and "color" in wrong:
+                msg += f"Her favorite color is {self.color.lower()}. "
+        self.round_done(False, msg)
+
+
+# ---------- Purple Decoration ----------
+DECO = CONTENT["decorate"]
+DECO_COLORS = dict(DECO["colors"])  # name -> "#rrggbb"
+DECO_ITEMS = {d[0]: {"name": d[0], "colored": d[1], "shape": d[2], "own": d[3], "prefer": d[4], "kind": kind}
+              for kind, items in DECO["kinds"] for d in items}
+# where things go on the picture of each dessert: an area ("ell" x, y, rx, ry), a rim, or a box ("rect" x, y, w, h)
+DECO_GEOM = {
+    "cake": {"top": ("ell", 180, 92, 84, 22), "center": ("pt", 180, 92), "edge": ("rim", 180, 92, 98, 28),
+             "sides": ("rect", 88, 104, 184, 76), "bottom": ("rim", 180, 188, 100, 28)},
+    "pie": {"top": ("ell", 180, 146, 74, 22), "center": ("pt", 180, 146), "edge": ("rim", 180, 146, 90, 30)},
+    "cupcake": {"top": ("ell", 180, 112, 54, 26), "center": ("pt", 180, 84), "edge": ("rim", 180, 136, 66, 12)},
+    "cookie": {"top": ("ell", 180, 125, 66, 66), "center": ("pt", 180, 125), "edge": ("rim", 180, 125, 82, 82)},
+}
+DECO_COUNT = {"top": 9, "center": 1, "edge": 14, "sides": 10, "bottom": 10}
+
+
+def hex_rgb(h):
+    return int(h[1:3], 16) / 255, int(h[3:5], 16) / 255, int(h[5:7], 16) / 255
+
+
+def deco_points(spot, geom, rnd, n):
+    """Places on the picture for one decoration."""
+    g = geom[spot]
+    if g[0] == "pt":
+        return [(g[1], g[2])]
+    if g[0] == "rect":
+        _, x, y, w, h = g
+        return [(x + rnd.random() * w, y + rnd.random() * h) for _ in range(n)]
+    _, cx, cy, rx, ry = g
+    if g[0] == "rim":
+        front = spot == "bottom"  # only the front of the bottom edge can be seen
+        out = []
+        for k in range(n):
+            a = (math.pi * (k + 0.5) / n) if front else (2 * math.pi * k / n)
+            out.append((cx + rx * math.cos(a), cy + ry * math.sin(a)))
+        return out
+    out = []
+    for _ in range(n):
+        a, r = rnd.random() * 2 * math.pi, math.sqrt(rnd.random()) * 0.9
+        out.append((cx + rx * r * math.cos(a), cy + ry * r * math.sin(a)))
+    return out
+
+
+class Decorate(RoundGame):
+    key, title = "decorate", "Purple Decoration"
+    LEVELS, COUNT = CONTENT["levels"]["decorate"], "customers"
+    SECONDS = {"Easy": 0, "Medium": 0, "Hard": 60}  # Hard also gets 20 more seconds for each decoration
+    EXTRA = {"Easy": 2, "Medium": 2, "Hard": 0}  # extra decorations of your own that a customer accepts
+    MAX_ON = 12
+    UNIT = "happy customers"
+    PRAISE = ["Beautiful!", "That looks delicious!", "What a work of art!", "Wonderful decorating!",
+              "So pretty!", "A real showstopper!"]
+    save_creation = None  # the window sets this: saves a free studio dessert, returns how many are saved
+
+    @classmethod
+    def describe(cls, diff):
+        h = {"Easy": "You can check your dessert against the order before you serve it, and you are told what was missing.",
+             "Medium": "No checking before you serve, but you are told what was missing.",
+             "Hard": "No checking, no extra decorations, and you are only told how many parts were right."}[diff]
+        t = "60 seconds, plus 20 seconds for each decoration." if diff == "Hard" else "No time limit."
+        return f"{diff}: {h} {t} {cls.pass_text(cls, diff)}"
+
+    def rules(self):
+        check = " Alt+K checks it against the order." if self.diff == "Easy" else ""
+        return ("Customers order decorated desserts. Spread the base with Alt+B and Alt+O. "
+                "Then add each decoration: choose the kind, the decoration, its color and where it goes, "
+                "and press Alt+A. Alt+L looks at your dessert, Alt+V serves it, Alt+R repeats the order."
+                f"{check} Alt+F opens the free decorating studio, where you decorate anything you like.")
+
+    def __init__(self, say, finish):
+        super().__init__(say, finish)
+        self.loading = False
+        self.free = False
+        self.dessert, self.base, self.bcolor, self.placed = "cupcake", None, None, []
+
+        self.dessert_combo = combo([d for d in DECO["desserts"]], "Dessert to decorate")
+        self.dessert_combo.connect("changed", self.on_dessert)
+        self.dessert_row = labelled("D_essert to decorate", self.dessert_combo)
+        self.pack_start(self.dessert_row, False, False, 0)
+
+        self.base_combo = Gtk.ComboBoxText()
+        self.base_combo.get_accessible().set_name("Base frosting")
+        self.base_combo.connect("changed", self.on_base)
+        self.bcolor_combo = combo([c for c, _h in DECO["colors"][:DECO["base_colors"]]], "Base color")
+        self.bcolor_combo.connect("changed", self.on_base)
+        self.pack_start(labelled("_Base frosting", self.base_combo), False, False, 0)
+        self.pack_start(labelled("Base c_olor", self.bcolor_combo), False, False, 0)
+
+        adder = Gtk.Frame(label="Add a decoration")
+        abox = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, margin=6)
+        adder.add(abox)
+        self.kind_combo = combo([k for k, _items in DECO["kinds"]], "Kind of decoration")
+        self.kind_combo.connect("changed", self.on_kind)
+        self.deco_combo = Gtk.ComboBoxText()
+        self.deco_combo.get_accessible().set_name("Decoration")
+        self.deco_combo.connect("changed", self.on_deco)
+        self.dcolor_combo = combo([c for c, _h in DECO["colors"]], "Decoration color")
+        self.where_combo = Gtk.ComboBoxText()
+        self.where_combo.get_accessible().set_name("Where it goes")
+        for lab, w in (("K_ind", self.kind_combo), ("_Decoration", self.deco_combo),
+                       ("Decoration _color", self.dcolor_combo), ("_Where it goes", self.where_combo)):
+            abox.pack_start(labelled(lab, w), False, False, 0)
+        add = Gtk.Button(label="_Add decoration", use_underline=True)
+        add.connect("clicked", self.on_add)
+        abox.pack_start(add, False, False, 0)
+        self.pack_start(adder, False, False, 0)
+
+        self.on_lab = style(Gtk.Label(xalign=0, wrap=True), "info")
+        self.pack_start(self.on_lab, False, False, 0)
+        self.list_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        self.pack_start(self.list_box, False, False, 0)
+
+        self.area = Gtk.DrawingArea()
+        self.area.set_size_request(360, 240)
+        self.area.connect("draw", self.on_draw)
+        self.area.get_accessible().set_name("Picture of your dessert")
+        self.pack_start(self.area, False, False, 0)
+
+        self.btns = {}
+        for key, label, fn in (("serve", "Ser_ve to the customer", self.on_serve),
+                               ("check", "Chec_k against the order", self.on_check),
+                               ("look", "_Look at my dessert", self.on_look),
+                               ("undo", "_Undo the last decoration", lambda *_: self.remove(len(self.placed) - 1)),
+                               ("fresh", "S_tart a fresh dessert", self.on_fresh),
+                               ("repeat", "_Repeat the order", self.repeat),
+                               ("show", "S_how it off and save it", self.on_show_off),
+                               ("free", "_Free decorating studio", self.on_free),
+                               ("back", "_Finish the studio, back to customer orders", self.on_back)):
+            b = Gtk.Button(label=label, use_underline=True)
+            b.connect("clicked", fn)
+            b.set_no_show_all(True)
+            self.pack_start(b, False, False, 0)
+            self.btns[key] = b
+        self.fill_kind()
+
+    # ----- widgets -----
+    def first_widget(self):
+        return self.dessert_combo if self.free else self.base_combo
+
+    def show_mode(self):
+        order = not self.free
+        self.dessert_row.set_no_show_all(order)
+        self.dessert_row.set_visible(self.free)
+        if self.free:
+            self.dessert_row.show_all()
+        for key, b in self.btns.items():
+            if key in ("serve", "repeat", "free"):
+                b.set_visible(order)
+            elif key == "check":
+                b.set_visible(order and self.diff == "Easy")
+            elif key in ("show", "back"):
+                b.set_visible(self.free)
+            else:
+                b.set_visible(True)
+        self.time_lab.set_visible(order and bool(self.seconds))
+
+    def fill_kind(self):
+        self.loading = True
+        items = DECO["kinds"][max(0, self.kind_combo.get_active())][1]
+        self.deco_combo.remove_all()
+        for d in items:
+            self.deco_combo.append_text(d[0])
+        self.deco_combo.set_active(0)
+        self.loading = False
+        self.on_deco()
+
+    def on_kind(self, *_):
+        self.fill_kind()
+
+    def cur_item(self):
+        return DECO_ITEMS[self.deco_combo.get_active_text()]
+
+    def on_deco(self, *_):
+        if self.deco_combo.get_active() < 0:
+            return
+        it = self.cur_item()
+        self.dcolor_combo.set_sensitive(it["colored"])
+        self.dcolor_combo.get_accessible().set_description(
+            "" if it["colored"] else f"{it['name'].capitalize()} come in their own colors.")
+
+    def set_dessert(self, key):
+        """Start a plain dessert of this kind."""
+        self.loading = True
+        self.dessert, self.base, self.bcolor, self.placed = key, None, None, []
+        d = DECO["desserts"][key]
+        self.base_combo.remove_all()
+        self.base_combo.append_text("No base yet")
+        for name, _fixed in d["bases"]:
+            self.base_combo.append_text(name)
+        self.base_combo.set_active(0)
+        self.bcolor_combo.set_active(0)
+        self.bcolor_combo.set_sensitive(False)
+        self.where_combo.remove_all()
+        for _k, text in d["spots"]:
+            self.where_combo.append_text(text)
+        self.where_combo.set_active(0)
+        self.loading = False
+        self.refresh()
+
+    def on_dessert(self, *_):
+        if self.loading or not self.free:
+            return
+        self.set_dessert(self.dessert_combo.get_active_text())
+        play("plop")
+
+    def base_info(self):
+        i = self.base_combo.get_active()
+        return DECO["desserts"][self.dessert]["bases"][i - 1] if i > 0 else None
+
+    def on_base(self, *_):
+        if self.loading:
+            return
+        b = self.base_info()
+        self.base = b[0] if b else None
+        self.bcolor_combo.set_sensitive(bool(b) and b[1] is None)
+        self.bcolor = self.bcolor_combo.get_active_text() if b and b[1] is None else None
+        self.bcolor_combo.get_accessible().set_description(
+            f"{b[0].capitalize()} has its own color." if b and b[1] else "")
+        if b:
+            play("spread")
+        self.refresh()
+
+    # ----- words -----
+    def spot_text(self, spot, dessert=None):
+        return dict(DECO["desserts"][dessert or self.dessert]["spots"])[spot]
+
+    def deco_text(self, name, color, spot, dessert=None, colors=True, spots=True):
+        it = DECO_ITEMS[name]
+        text = f"{color.lower()} {name}" if it["colored"] and colors and color else name
+        return text + (" " + self.spot_text(spot, dessert) if spots and spot else "")
+
+    @staticmethod
+    def base_text(base, color):
+        return f"{color.lower()} {base}" if color else base
+
+    @staticmethod
+    def join(parts):
+        return parts[0] if len(parts) == 1 else ", ".join(parts[:-1]) + " and " + parts[-1]
+
+    def describe_dessert(self):
+        what = DECO["desserts"][self.dessert]["a"][2:]
+        text = f"Your {what} has " + (self.base_text(self.base, self.bcolor) if self.base else "no base yet") + "."
+        if self.placed:
+            text += " Decorations: " + " ".join(f"{i}, {self.deco_text(*p)}." for i, p in enumerate(self.placed, 1))
+        else:
+            text += " No decorations yet."
+        return text
+
+    def refresh(self):
+        clear(self.list_box)
+        n = len(self.placed)
+        self.on_lab.set_text(f"On your dessert: {n} decoration{'s' if n != 1 else ''}. Press a decoration to take it off."
+                             if n else "On your dessert: no decorations yet.")
+        for i, p in enumerate(self.placed):
+            b = Gtk.Button(label=f"Take off {i + 1}: {self.deco_text(*p)}")
+            b.connect("clicked", lambda _b, i=i: self.remove(i))
+            self.list_box.pack_start(b, False, False, 0)
+        self.list_box.show_all()
+        self.area.get_accessible().set_description(self.describe_dessert())
+        self.area.queue_draw()
+
+    # ----- decorating -----
+    def on_add(self, *_):
+        if self.over and not self.free:
+            return self.check_over()
+        if len(self.placed) >= self.MAX_ON:
+            play("wrong")
+            self.say(f"Your dessert is full. It holds {self.MAX_ON} decorations. Take one off first.")
+            return
+        it = self.cur_item()
+        color = self.dcolor_combo.get_active_text() if it["colored"] else None
+        spot = DECO["desserts"][self.dessert]["spots"][max(0, self.where_combo.get_active())][0]
+        self.placed.append((it["name"], color, spot))
+        if it["shape"] in ("sprinkles", "dots", "dust", "sparkle"):
+            play("sprinkle")
+        elif it["kind"] == "Piped icing" or it["shape"] == "drip":
+            play("squeeze")
+        else:
+            play("plop")
+        self.refresh()
+        self.say(f"Added {self.deco_text(it['name'], color, spot)}. "
+                 f"{len(self.placed)} decoration{'s' if len(self.placed) != 1 else ''} on your dessert.")
+
+    def remove(self, i):
+        if not 0 <= i < len(self.placed):
+            self.say("There are no decorations to take off.")
+            return
+        p = self.placed.pop(i)
+        play("rustle")
+        self.refresh()
+        kids = self.list_box.get_children()
+        (kids[min(i, len(kids) - 1)] if kids else self.base_combo).grab_focus()
+        self.say(f"Took off {self.deco_text(*p)}. {len(self.placed)} left.")
+
+    def on_fresh(self, *_):
+        self.set_dessert(self.dessert)
+        play("rustle")
+        self.say(f"A fresh, plain {self.dessert} is ready to decorate.")
+        self.base_combo.grab_focus()
+
+    def on_look(self, *_):
+        self.say(self.describe_dessert() + ("" if self.free else self.time_text()))
+
+    # ----- customer orders -----
+    def setup(self):
+        L = self.lv()
+        self.items, self.colors_count, self.spots_count = L["items"], L["colors"], L["spots"]
+        self.desserts = L["desserts"]
+        if self.diff == "Hard":
+            self.seconds += 20 * self.items
+        self.names = random.sample(CONTENT["dressup"]["names"], self.total)
+        self.free = False
+        self.show_mode()
+
+    def new_round(self):
+        self.who = self.names[self.n - 1]
+        key = random.choice(self.desserts)
+        d = DECO["desserts"][key]
+        base, fixed = random.choice(d["bases"])
+        color = None if fixed else random.choice(DECO["colors"][:DECO["base_colors"]])[0]
+        spots = [k for k, _t in d["spots"]]
+        order = []
+        for name in random.sample(list(DECO_ITEMS), self.items):
+            it = DECO_ITEMS[name]
+            good = [s for s in (it["prefer"] or []) if s in spots] or spots
+            order.append((name, random.choice(DECO["colors"])[0] if it["colored"] else None, random.choice(good)))
+        self.order = {"dessert": key, "base": base, "color": color, "decos": order}
+        self.set_dessert(key)
+        decos = [self.deco_text(*o, dessert=key, colors=self.colors_count, spots=self.spots_count) for o in order]
+        self.round_text = (f"Customer {self.n} of {self.total}: {self.who} wants {d['a']} with "
+                           f"{self.base_text(base, color)}, decorated with {self.join(decos)}.")
+
+    def reveal(self):
+        return f"{self.who} could not wait any longer. "
+
+    def compare(self):
+        """Compare the dessert with the order: (number of right parts, list of things to fix)."""
+        o, fixes, right = self.order, [], 0
+        want_base = self.base_text(o["base"], o["color"])
+        if not self.base:
+            fixes.append(f"spread the base: {want_base}")
+        elif self.base != o["base"] or self.bcolor != o["color"]:
+            fixes.append(f"the base should be {want_base}, not {self.base_text(self.base, self.bcolor)}")
+        else:
+            right += 1
+        unused = list(self.placed)
+        for name, color, spot in o["decos"]:
+            ok = lambda p: (p[0] == name and (not self.colors_count or not color or p[1] == color)
+                            and (not self.spots_count or p[2] == spot))
+            hit = next((p for p in unused if ok(p)), None)
+            if hit:
+                unused.remove(hit)
+                right += 1
+                continue
+            near = next((p for p in unused if p[0] == name), None)
+            if near:
+                unused.remove(near)
+                bits = []
+                if self.colors_count and color and near[1] != color:
+                    bits.append(f"be {color.lower()}, not {near[1].lower()}")
+                if self.spots_count and near[2] != spot:
+                    bits.append(f"go {self.spot_text(spot)}, not {self.spot_text(near[2])}")
+                fixes.append(f"the {name} should " + " and ".join(bits))
+            else:
+                fixes.append("add " + self.deco_text(name, color, spot, colors=self.colors_count, spots=self.spots_count))
+        extra = len(unused) - self.EXTRA[self.diff]
+        if extra > 0:
+            fixes.append(f"take off {extra} extra decoration{'s' if extra > 1 else ''}" +
+                         (" (this customer wants only what was ordered)" if not self.EXTRA[self.diff]
+                          else f" (a customer accepts up to {self.EXTRA[self.diff]} of your own)"))
+        return right, fixes
+
+    def on_check(self, *_):
+        if self.check_over():
+            return
+        _right, fixes = self.compare()
+        play("hint")
+        if fixes:
+            self.say("Still to do: " + "; ".join(fixes) + "." + self.time_text())
+        else:
+            self.say("Everything matches the order. Press Alt+V to serve it." + self.time_text())
+
+    def on_serve(self, *_):
+        if self.check_over():
+            return
+        if not self.base and not self.placed:
+            play("wrong")
+            self.say("Your dessert is still plain. Spread a base first with Alt+B.")
+            return
+        right, fixes = self.compare()
+        total = 1 + len(self.order["decos"])
+        what = DECO["desserts"][self.order["dessert"]]["a"][2:]
+        if not fixes:
+            play("register")
+            self.later(900, play, "sparkle")
+            self.round_done(True, f"Delicious! {self.who} loves the {what}. ",
+                            20 + 30 * self.items + 10 * self.items * (self.colors_count + self.spots_count))
+            return
+        self.later(300, play, "wrong")
+        if self.diff == "Hard":
+            msg = f"{self.who} says {right} of {total} parts are right"
+            msg += ", and there are extra decorations. " if any(f.startswith("take off") for f in fixes) else ". "
+        else:
+            msg = f"{self.who} says: " + "; ".join(fixes) + ". "
+        self.round_done(False, msg)
+
+    # ----- free decorating studio -----
+    def on_free(self, *_):
+        self.stop()
+        self.free = True
+        self.show_mode()
+        self.prompt_lab.set_text("Free decorating studio. No customers, no timer: decorate any dessert you like.")
+        self.loading = True
+        self.dessert_combo.set_active(list(DECO["desserts"]).index(self.dessert))
+        self.loading = False
+        self.set_dessert(self.dessert)
+        self.dessert_combo.grab_focus()
+        self.say("Free decorating studio. Choose a cake, pie, cupcake or cookie with Alt+E, and decorate it any way "
+                 "you like. Press Alt+H to show it off and save it to your creations. "
+                 "Alt+F goes back to customer orders.")
+
+    def on_back(self, *_):
+        self.free = False
+        self.start(self.level, self.diff)
+        self.base_combo.grab_focus()
+        self.say("Back to customer orders. " + self.intro())
+
+    def on_show_off(self, *_):
+        if not self.base and not self.placed:
+            play("wrong")
+            self.say("Your dessert is still plain. Spread a base or add a decoration first.")
+            return
+        text = self.describe_dessert()
+        play("camera")
+        self.later(600, play, "sparkle")
+        saved = self.save_creation(text) if self.save_creation else 0
+        tail = (f" Saved to your creations. You have {saved}. You can read them on the scoreboard."
+                if saved else "")
+        self.say(f"{random.choice(self.PRAISE)} {text}{tail}")
+
+    # ----- picture for sighted players -----
+    def on_draw(self, _w, cr):
+        alloc = self.area.get_allocation()
+        cr.translate(max(0, (alloc.width - 360) / 2), 0)
+        cr.set_source_rgb(0.97, 0.94, 1.0)
+        cr.rectangle(0, 0, 360, 240)
+        cr.fill()
+        b = self.base_info()
+        base_rgb = hex_rgb(b[1] if b and b[1] else DECO_COLORS.get(self.bcolor or "", "#ffffff")) if b else None
+        lattice = bool(b) and b[0] == "lattice crust"
+
+        def ell(cx, cy, rx, ry, rgb, outline=True):
+            cr.save(); cr.translate(cx, cy); cr.scale(rx, ry); cr.arc(0, 0, 1, 0, 2 * math.pi); cr.restore()
+            cr.set_source_rgb(*rgb); cr.fill_preserve() if outline else cr.fill()
+            if outline:
+                cr.set_source_rgb(0.23, 0.08, 0.38); cr.set_line_width(1.5); cr.stroke()
+
+        d = self.dessert
+        if d == "cake":
+            side = base_rgb or (0.91, 0.77, 0.54)
+            ell(180, 188, 100, 28, side)
+            cr.rectangle(80, 92, 200, 96); cr.set_source_rgb(*side); cr.fill()
+            cr.set_source_rgb(0.23, 0.08, 0.38); cr.set_line_width(1.5)
+            cr.move_to(80, 92); cr.line_to(80, 188); cr.move_to(280, 92); cr.line_to(280, 188); cr.stroke()
+            ell(180, 92, 100, 28, base_rgb or (0.94, 0.83, 0.61))
+        elif d == "pie":
+            cr.move_to(84, 146); cr.line_to(276, 146); cr.line_to(252, 196); cr.line_to(108, 196); cr.close_path()
+            cr.set_source_rgb(0.66, 0.66, 0.69); cr.fill()
+            ell(180, 146, 96, 32, (0.85, 0.63, 0.36))
+            ell(180, 146, 80, 25, (0.69, 0.19, 0.23) if lattice or not base_rgb else base_rgb)
+        elif d == "cupcake":
+            cr.move_to(118, 138); cr.line_to(242, 138); cr.line_to(226, 206); cr.line_to(134, 206); cr.close_path()
+            cr.set_source_rgb(0.79, 0.66, 0.94); cr.fill_preserve()
+            cr.set_source_rgb(0.23, 0.08, 0.38); cr.set_line_width(1.5); cr.stroke()
+            cr.set_source_rgb(0.48, 0.25, 0.71)
+            for x in range(130, 236, 14):
+                cr.move_to(x, 140); cr.line_to(180 + (x - 180) * 0.75, 204); cr.stroke()
+            ell(180, 128, 66, 22, (0.79, 0.54, 0.29))
+            if base_rgb:
+                for k, (ry, rx, y) in enumerate(((30, 64, 120), (24, 50, 104), (18, 34, 90))):
+                    ell(180, y, rx, ry, base_rgb)
+        else:
+            ell(180, 125, 90, 90, (0.85, 0.63, 0.36))
+            cr.set_source_rgb(0.55, 0.35, 0.17)
+            for x, y in ((140, 90), (215, 110), (170, 170), (230, 160), (125, 150)):
+                cr.arc(x, y, 5, 0, 2 * math.pi); cr.fill()
+            if base_rgb:
+                ell(180, 125, 80, 80, base_rgb)
+        if lattice:
+            cr.save(); cr.translate(180, 146); cr.scale(80, 25); cr.arc(0, 0, 1, 0, 2 * math.pi); cr.restore()
+            cr.clip()
+            cr.set_source_rgb(0.85, 0.63, 0.36); cr.set_line_width(7)
+            for k in range(-5, 6):
+                cr.move_to(180 + k * 24 - 40, 116); cr.line_to(180 + k * 24 + 40, 176)
+                cr.move_to(180 + k * 24 + 40, 116); cr.line_to(180 + k * 24 - 40, 176)
+            cr.stroke(); cr.reset_clip()
+
+        geom = DECO_GEOM[d]
+        for idx, (name, color, spot) in enumerate(self.placed):
+            it = DECO_ITEMS[name]
+            cols = [DECO_COLORS[color]] if it["colored"] and color else (it["own"] or ["#ffffff"])
+            rnd = random.Random(idx * 7919 + len(name))
+            shape = it["shape"]
+            big = 2.2 if spot == "center" else 1.0
+            if shape == "lattice":
+                g = geom["top"]
+                cr.save(); cr.translate(g[1], g[2]); cr.scale(g[3], g[4]); cr.arc(0, 0, 1, 0, 2 * math.pi); cr.restore()
+                cr.clip(); cr.set_source_rgb(*hex_rgb(cols[0])); cr.set_line_width(3)
+                for k in range(-6, 7):
+                    cr.move_to(g[1] + k * 16 - 30, g[2] - 40); cr.line_to(g[1] + k * 16 + 30, g[2] + 40)
+                    cr.move_to(g[1] + k * 16 + 30, g[2] - 40); cr.line_to(g[1] + k * 16 - 30, g[2] + 40)
+                cr.stroke(); cr.reset_clip()
+                continue
+            if shape == "text":
+                g = geom[spot]
+                x, y = (g[1] + g[3] / 2, g[2] + g[4] / 2) if g[0] == "rect" else (g[1], g[2])
+                words = name.replace(" writing", "")
+                cr.select_font_face("Sans"); cr.set_font_size(15)
+                ext = cr.text_extents(words)
+                cr.move_to(x - ext.width / 2, y + ext.height / 2)
+                cr.set_source_rgb(*hex_rgb(cols[0])); cr.show_text(words)
+                continue
+            n = 60 if shape == "dust" else 24 if shape in ("sprinkles", "sparkle") else DECO_COUNT[spot]
+            if shape in ("sprinkles", "sparkle", "dust") and spot == "center":
+                n, big = 12, 1.0  # a little pile in the middle
+                pts = [(geom["center"][1] + rnd.uniform(-14, 14), geom["center"][2] + rnd.uniform(-8, 8)) for _ in range(n)]
+            else:
+                pts = deco_points(spot, geom, rnd, n)
+            for k, (x, y) in enumerate(pts):
+                cr.set_source_rgb(*hex_rgb(cols[k % len(cols)]))
+                self.draw_mark(cr, shape, x, y, big, rnd, cols)
+
+    @staticmethod
+    def outline(cr):
+        """Fill, then a thin grey line around it, so white candy shows on white icing."""
+        cr.fill_preserve()
+        cr.set_source_rgba(0.2, 0.1, 0.3, 0.55)
+        cr.set_line_width(0.8)
+        cr.stroke()
+
+    @classmethod
+    def draw_mark(cls, cr, shape, x, y, s, rnd, cols):
+        cr.set_line_width(2 * s)
+        if shape == "blob":
+            cr.arc(x, y, 5 * s, 0, 2 * math.pi); cls.outline(cr)
+        elif shape == "dots":
+            cr.arc(x, y, 2.6 * s, 0, 2 * math.pi); cls.outline(cr)
+        elif shape in ("star", "sparkle"):
+            pts = 5 if shape == "star" else 4
+            r1, r2 = (6 * s, 2.6 * s) if shape == "star" else (4 * s, 1.2 * s)
+            for k in range(pts * 2):
+                r = r1 if k % 2 == 0 else r2
+                a = -math.pi / 2 + k * math.pi / pts
+                (cr.move_to if k == 0 else cr.line_to)(x + r * math.cos(a), y + r * math.sin(a))
+            cr.close_path(); cls.outline(cr)
+        elif shape == "wave":
+            cr.move_to(x - 7 * s, y)
+            cr.curve_to(x - 3 * s, y - 6 * s, x + 3 * s, y + 6 * s, x + 7 * s, y); cr.stroke()
+        elif shape == "drip":
+            cr.set_line_width(4 * s); cr.set_line_cap(1)
+            cr.move_to(x, y); cr.line_to(x, y + rnd.uniform(8, 18) * s); cr.stroke()
+        elif shape == "flower":
+            for k in range(5):
+                a = k * 2 * math.pi / 5
+                cr.arc(x + 4 * s * math.cos(a), y + 4 * s * math.sin(a), 2.6 * s, 0, 2 * math.pi); cr.fill()
+            cr.set_source_rgb(1, 0.88, 0.3); cr.arc(x, y, 2 * s, 0, 2 * math.pi); cr.fill()
+        elif shape == "leaf":
+            cr.save(); cr.translate(x, y); cr.rotate(rnd.uniform(0, math.pi)); cr.scale(6 * s, 2.6 * s)
+            cr.arc(0, 0, 1, 0, 2 * math.pi); cr.restore(); cr.fill()
+        elif shape == "heart":
+            r = 3 * s
+            cr.arc(x - r, y, r, math.pi, 0); cr.arc(x + r, y, r, math.pi, 0)
+            cr.line_to(x, y + 3 * r); cr.close_path(); cls.outline(cr)
+        elif shape == "sprinkles":
+            a = rnd.uniform(0, math.pi)
+            cr.set_line_width(2.4); cr.set_line_cap(1)
+            cr.move_to(x - 3 * math.cos(a), y - 3 * math.sin(a)); cr.line_to(x + 3 * math.cos(a), y + 3 * math.sin(a))
+            cr.stroke()
+        elif shape == "stick":
+            cr.set_line_width(3 * s); cr.move_to(x, y + 8 * s); cr.line_to(x, y - 6 * s)
+            cr.arc(x + 3 * s, y - 6 * s, 3 * s, math.pi, 0); cr.stroke()
+        elif shape == "candle":
+            cr.rectangle(x - 2 * s, y - 14 * s, 4 * s, 14 * s); cr.fill()
+            cr.set_source_rgb(1, 0.65, 0.1); cr.arc(x, y - 17 * s, 2.6 * s, 0, 2 * math.pi); cr.fill()
+        elif shape == "dust":
+            cr.arc(x, y, 1.2, 0, 2 * math.pi); cr.fill()
+
+
+GAMES = (Pairs, Decorate, Cakes, DressUp, Trivia, Scramble, Hangman, Anagrams)
 
 
 # ---------- hub ----------
 class Window(Gtk.ApplicationWindow):
     def __init__(self, app):
-        super().__init__(application=app, title="Purple Desserts", default_width=680, default_height=600)
+        super().__init__(application=app, title="Purple Desserts", default_width=720, default_height=720)
         self.app = app
         apply_css()
         self.store = Store()
@@ -611,7 +1692,10 @@ class Window(Gtk.ApplicationWindow):
         root.pack_start(self.info, False, False, 0)
 
         self.stack = Gtk.Stack()
-        root.pack_start(self.stack, True, True, 0)
+        # pages can be taller than the window (Dress Up level 5), so they scroll
+        self.scroller = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER)
+        self.scroller.add(self.stack)
+        root.pack_start(self.scroller, True, True, 0)
         self.status = style(Gtk.Label(xalign=0, wrap=True, selectable=False), "status")
         self.status.get_accessible().set_name("Status")
         root.pack_start(self.status, False, False, 0)
@@ -621,6 +1705,8 @@ class Window(Gtk.ApplicationWindow):
             g = cls(self.say, self.on_finish)
             self.games[cls.key] = g
             self.stack.add_named(g, cls.key)
+            g.set_focus_vadjustment(self.scroller.get_vadjustment())
+        self.games["decorate"].save_creation = self.save_creation
         self.build_signin()
         self.build_menu()
         self.build_setup()
@@ -753,8 +1839,8 @@ class Window(Gtk.ApplicationWindow):
         name = self.store.player(self.user)["name"]
         self.menu_head.set_text(f"Signed in as {name}. Choose a game.")
         self.sound_check.set_active(sound_on)
-        self.say(prefix + "Main menu. Press 1 for Purple Desserts Pairs, 2 for Purple Desserts Shop, "
-                 "3 for Comfy Cakes, S for the scoreboard, O to sign out, Q to quit.")
+        games = ", ".join(f"{n} for {cls.title}" for n, cls in enumerate(GAMES, 1))
+        self.say(prefix + f"Main menu. Press {games}. S for the scoreboard, O to sign out, Q to quit.")
         self.first_btn.grab_focus()
 
     def sign_out(self):
@@ -857,6 +1943,16 @@ class Window(Gtk.ApplicationWindow):
             text += "Level not passed. Press Alt+N to try again, or Alt+M for the menu."
         self.say(text)
 
+    def save_creation(self, text):
+        """Keep a dessert from the free decorating studio. Returns how many the player has saved."""
+        if not self.user:
+            return 0
+        saved = self.store.player(self.user).setdefault("creations", [])
+        saved.append({"date": time.strftime("%Y-%m-%d"), "text": text})
+        del saved[:-50]  # keep the newest 50
+        self.store.save()
+        return len(saved)
+
     def later_sound(self, ms, name):
         g = self.game
         if g:
@@ -867,7 +1963,7 @@ class Window(Gtk.ApplicationWindow):
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         self.score_view = Gtk.TextView(editable=False, cursor_visible=True, wrap_mode=Gtk.WrapMode.WORD)
         self.score_view.get_accessible().set_name("Scoreboard")
-        sc = Gtk.ScrolledWindow()
+        sc = Gtk.ScrolledWindow(min_content_height=380)
         sc.add(self.score_view)
         box.pack_start(sc, True, True, 0)
         back = Gtk.Button(label="_Back to menu", use_underline=True)
@@ -897,6 +1993,10 @@ class Window(Gtk.ApplicationWindow):
                     parts.append(f"{d}: level {pr['unlocked']} of {MAX_LEVEL} unlocked, best score {pr['best']}, "
                                  f"won {pr['won']} of {pr['played']} games.")
             lines.append(f"{cls.title}: " + (" ".join(parts) if parts else "not played yet."))
+        made = p.get("creations", [])
+        lines += ["", f"Your desserts from the Purple Decoration studio: {len(made) or 'none yet'}."]
+        for i, c in enumerate(reversed(made), 1):
+            lines.append(f"{i}. {nice_date(c['date'])}: {c['text']}")
         buf = self.score_view.get_buffer()
         buf.set_text("\n".join(lines))
         buf.place_cursor(buf.get_start_iter())
